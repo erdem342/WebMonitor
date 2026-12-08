@@ -1,46 +1,67 @@
-import asyncio
 import ipaddress
 import socket
 import time
+from urllib.parse import urlparse
 
 import httpx
-from urllib.parse import urlparse
 
 
 def validate_url(url: str):
-    """Проверка URL и защита от обращения к внутренним адресам."""
-
-    parsed = urlparse(url)
-
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("Разрешены только HTTP и HTTPS")
-
-    if not parsed.hostname:
-        raise ValueError("Некорректный адрес сайта")
-
-    hostname = parsed.hostname.lower()
-
-    if hostname == "localhost" or hostname.endswith(".localhost"):
-        raise ValueError("Локальные адреса запрещены")
+    """Проверяет URL и запрещает обращение к внутренним адресам."""
 
     try:
-        addresses = socket.getaddrinfo(
-            hostname,
-            parsed.port or (443 if parsed.scheme == "https" else 80),
-            type=socket.SOCK_STREAM
-        )
-    except socket.gaierror:
-        raise ValueError("Не удалось определить IP-адрес сайта")
+        parsed = urlparse(url)
 
-    for address in addresses:
-        ip = ipaddress.ip_address(address[4][0])
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("Разрешены только HTTP и HTTPS")
 
-        if not ip.is_global:
-            raise ValueError("Доступ к локальным и внутренним IP запрещён")
+        if not parsed.hostname:
+            raise ValueError("Некорректный адрес сайта")
+
+        if parsed.username or parsed.password:
+            raise ValueError("Авторизация в URL запрещена")
+
+        hostname = parsed.hostname.lower()
+
+        if hostname == "localhost" or hostname.endswith(".localhost"):
+            raise ValueError("Локальные адреса запрещены")
+
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+        if port not in (80, 443):
+            raise ValueError("Разрешены только порты 80 и 443")
+
+        try:
+            addresses = socket.getaddrinfo(
+                hostname,
+                port,
+                type=socket.SOCK_STREAM
+            )
+        except socket.gaierror:
+            raise ValueError("Не удалось определить IP-адрес сайта")
+
+        if not addresses:
+            raise ValueError("IP-адрес сайта не найден")
+
+        for address in addresses:
+            ip = ipaddress.ip_address(address[4][0])
+
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                ip = ip.ipv4_mapped
+
+            if not ip.is_global:
+                raise ValueError(
+                    "Доступ к локальным и внутренним IP запрещён"
+                )
+
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError("Некорректный URL")
 
 
 async def check_website(url: str):
-    """Проверка доступности сайта."""
+    """Проверяет доступность сайта."""
 
     try:
         validate_url(url)
@@ -60,7 +81,7 @@ async def check_website(url: str):
         return {
             "status_code": response.status_code,
             "response_time": round(response_time, 2),
-            "is_available": 200 <= response.status_code < 400,
+            "is_available": 200 <= response.status_code < 300,
             "error_message": None
         }
 
